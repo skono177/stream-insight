@@ -1,3 +1,5 @@
+"""TypeScript実装と独立に、JSON bytes・SHA-256・timestamp互換性を検証する。"""
+
 import hashlib
 import json
 import re
@@ -14,6 +16,7 @@ TIMESTAMP = re.compile(
 
 
 def assert_unicode_scalars(value):
+    """UTF-8へ厳密変換できないunpaired surrogateを再帰的に拒否する。"""
     if isinstance(value, str):
         value.encode("utf-8", "strict")
     elif isinstance(value, list):
@@ -25,15 +28,18 @@ def assert_unicode_scalars(value):
 
 
 def canonical_json(value):
+    """Golden fixtureと比較する`canonical-json-v1`のUTF-8表現を生成する。"""
     assert_unicode_scalars(value)
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def sqs_json(value):
+    """U+FFFE/U+FFFFを決定的にescapeした`sqs-json-v1`を生成する。"""
     return canonical_json(value).replace("\ufffe", "\\ufffe").replace("\uffff", "\\uffff")
 
 
 def normalize_timestamp(value):
+    """timezoneをUTCへ変換し、ties-to-evenでマイクロ秒へ丸める。"""
     match = TIMESTAMP.fullmatch(value)
     if not match:
         raise ValueError("invalid timestamp")
@@ -50,11 +56,15 @@ def normalize_timestamp(value):
 
 
 class CompatibilityTest(unittest.TestCase):
+    """共有Golden fixtureに対するPython側の独立実装を検証する。"""
+
     @classmethod
     def setUpClass(cls):
+        """TypeScriptテストと同じfixtureをUTF-8で読み込む。"""
         cls.fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
 
     def test_canonical_and_sqs_bytes(self):
+        """bytes、hash、parse後の値がfixtureと一致することを確認する。"""
         canonical = canonical_json(self.fixture["input"]).encode("utf-8")
         sqs = sqs_json(self.fixture["input"]).encode("utf-8")
         expected = self.fixture["expected"]
@@ -65,6 +75,7 @@ class CompatibilityTest(unittest.TestCase):
         self.assertEqual(json.loads(sqs), self.fixture["input"])
 
     def test_timestamp_rounding(self):
+        """UTC変換とties-to-even丸めが全vectorで一致することを確認する。"""
         for vector in self.fixture["timestamps"]:
             self.assertEqual(normalize_timestamp(vector["input"]), vector["expected"])
 

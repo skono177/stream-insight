@@ -143,6 +143,7 @@ test('pre-commit failure rolls back while commit rejection is COMMIT_OUTCOME_UNK
   });
   await assert.rejects(second.transaction(async () => 'ok', budget),
     (error: unknown) => error instanceof StreamMetadataError && error.classification === 'COMMIT_OUTCOME_UNKNOWN');
+  // COMMITの結果は不明なので、ROLLBACKを追加送信せず接続を破棄する。
   assert.deepEqual(commit.queries, ['BEGIN', 'COMMIT']);
   assert.equal(commit.destroyCount, 1);
 });

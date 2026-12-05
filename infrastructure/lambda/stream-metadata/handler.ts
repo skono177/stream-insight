@@ -1,3 +1,7 @@
+/**
+ * Stream Metadata Lambdaの入力検証、DB Session、構造化ログを結合する実行境界。
+ * DB passwordは保持せず、接続ごとにIAM認証tokenを生成する。
+ */
 import { Context } from 'aws-lambda';
 import { DatabaseConfig, DatabaseSession } from './database';
 import { StreamMetadataOutput } from './contracts';
@@ -28,6 +32,7 @@ function databaseConfig(): DatabaseConfig {
   };
 }
 
+/** 1 Operationを1つのDB Sessionで実行し、失敗時にも安全な項目だけを記録する。 */
 export async function handler(event: unknown, context: Context): Promise<StreamMetadataOutput> {
   const startedAt = Date.now();
   let session: DatabaseSession | undefined;

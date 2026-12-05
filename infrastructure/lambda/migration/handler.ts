@@ -1,3 +1,8 @@
+/**
+ * CloudFormation Custom ResourceからMigrationを実行し、SUCCESS/FAILED応答を規定形式で送信する。
+ * ResponseURLへの送信は最大3回試行し、送信不能時はRESPONSE_SENDエラーとして失敗する。
+ * 失敗理由はログやResponseURLへ漏らさず、安定したError codeだけを公開する。
+ */
 import { request } from 'node:https';
 import { join } from 'node:path';
 import { CloudFormationCustomResourceEvent, Context } from 'aws-lambda';
@@ -103,6 +108,7 @@ function putResponse(response: ResponseRequest): Promise<number> {
   });
 }
 
+/** CloudFormationの一度限りのResponseURLへ、時間を制限してSUCCESS/FAILEDを通知する。 */
 export async function sendCloudFormationResponse(
   event: CloudFormationCustomResourceEvent,
   status: ResponseStatus,
@@ -138,7 +144,7 @@ export async function sendCloudFormationResponse(
       });
       if (statusCode >= 200 && statusCode < 300) return;
     } catch {
-      // Retry below without retaining URL-derived transport errors.
+      // URL由来のtransport errorを保持せず、下の待機処理から再試行する。
     }
     if (attempt < 3) {
       await sleep(attempt * 100);
@@ -147,6 +153,7 @@ export async function sendCloudFormationResponse(
   throw new MigrationError('RESPONSE_SEND', 'CloudFormation response failed after retries');
 }
 
+/** Migration実行処理とCloudFormation応答送信処理を依存性注入可能にしたCustom Resource handlerを生成する。 */
 export function createHandler(dependencies: HandlerDependencies = {}) {
   const runMigrations = dependencies.runMigrations ?? defaultRunMigrations;
   const responseSender = dependencies.sendResponse ?? sendCloudFormationResponse;

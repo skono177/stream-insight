@@ -1,3 +1,7 @@
+/**
+ * Data Collectorの失敗をStep FunctionsがRetry可否を判断できる分類へ正規化する。
+ * HTTP statusを持たない未知例外まで一時障害に広げず、既知のtransport errorだけをRetry対象にする。
+ */
 export type DataCollectorErrorClassification =
   | 'VALIDATION'
   | 'YOUTUBE_AUTHENTICATION'
@@ -21,6 +25,7 @@ export type DataCollectorErrorClassification =
   | 'TIME_BUDGET'
   | 'UNEXPECTED';
 
+/** 外部サービス由来の安全な分類情報だけをOperation境界へ公開するエラー。 */
 export class DataCollectorError extends Error {
   public readonly cause?: unknown;
 

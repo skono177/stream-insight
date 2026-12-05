@@ -1,3 +1,7 @@
+/**
+ * RDS Data API呼び出しへtimeoutとLambda残り時間の上限を適用する。
+ * CloudFormationへ応答する時間を先に予約し、Migration処理が実行時間を使い切らないようにする。
+ */
 import {
   BeginTransactionCommand,
   BeginTransactionCommandOutput,
@@ -53,6 +57,7 @@ export interface RdsDataApiConfig {
   readonly remainingTime: () => number;
 }
 
+/** MigrationRunnerが使用するtransaction操作をRDS Data APIへ実装する。 */
 export class RdsDataApi implements DataApi {
   private readonly send: NonNullable<RdsDataApiDependencies['send']>;
   private readonly setTimer: NonNullable<RdsDataApiDependencies['setTimer']>;

@@ -1,3 +1,7 @@
+/**
+ * IAM DB認証、TLS検証、接続Retryおよびトランザクション境界を管理する。
+ * Lambda残り時間を各I/Oの前に確認し、cleanupのための時間を常に予約する。
+ */
 import { Signer } from '@aws-sdk/rds-signer';
 import { Client, ClientConfig, types } from 'pg';
 import { readFile } from 'node:fs/promises';
@@ -49,7 +53,7 @@ const defaultTimers: TimerDependencies = {
   clearTimer: (timer) => clearTimeout(timer),
 };
 
-// Keep TIMESTAMPTZ values lossless; node-postgres' default Date parser truncates PostgreSQL microseconds.
+// node-postgres既定のDate変換はマイクロ秒を失うため、TIMESTAMPTZを文字列のまま保持する。
 types.setTypeParser(types.builtins.TIMESTAMPTZ, (value) => value);
 
 function requireBudget(budget: TimeBudget, workTimeoutMs = QUERY_TIMEOUT_MS): void {
@@ -94,6 +98,7 @@ function isDefinitiveCommitFailure(error: unknown): boolean {
   );
 }
 
+/** IAM認証済みPostgreSQL接続と、結果不明を区別するトランザクション実行を提供する。 */
 export class DatabaseSession implements SqlExecutor {
   private constructor(
     private readonly client: DatabaseClient,
@@ -187,6 +192,7 @@ export class DatabaseSession implements SqlExecutor {
         await this.rawQuery('COMMIT');
       } catch (error) {
         if (isDefinitiveCommitFailure(error)) throw error;
+        // COMMIT送信後はDB側の成否を断定できないため、rollbackや自動再実行を行わない。
         destroyConnection(this.client);
         throw new StreamMetadataError('COMMIT_OUTCOME_UNKNOWN', 'Database commit outcome is unknown', undefined, { cause: error });
       }

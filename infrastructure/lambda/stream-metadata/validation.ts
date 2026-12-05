@@ -1,3 +1,7 @@
+/**
+ * Stream Metadataの入力をDBアクセス前に厳密検証する。
+ * timestampはPostgreSQLと同じマイクロ秒精度へ正規化し、Retry比較の揺れを防ぐ。
+ */
 import {
   BatchDescriptor,
   MarkAnalysisFailedInput,
@@ -182,6 +186,7 @@ function mark(input: Record<string, unknown>): MarkAnalysisFailedInput {
   };
 }
 
+/** Operation固有fieldと条件付き必須fieldを検証し、型付け済みContractを返す。 */
 export function validateInput(value: unknown): StreamMetadataInput {
   const input = object(value, 'input');
   const operation = string(input.operation, 'operation');

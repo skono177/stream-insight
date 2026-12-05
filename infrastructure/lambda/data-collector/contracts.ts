@@ -1,3 +1,7 @@
+/**
+ * Data Collector LambdaとStep FunctionsのOperation Contract。
+ * 取得と送信を分離し、DB登録済みBatchだけを送信した後にCheckpointを進められる形にする。
+ */
 export type DataCollectorOperation =
   | 'GET_STREAM_METADATA'
   | 'COLLECT_COMMENTS'
@@ -9,6 +13,7 @@ export interface GetStreamMetadataInput {
   readonly youtubeVideoId: string;
 }
 
+/** 全Batchの送信完了後にだけ確定する、次回収集位置と累積値。 */
 export interface Checkpoint {
   readonly nextPageToken: string | null;
   readonly observationStartedAt: string | null;
@@ -32,6 +37,10 @@ export interface BatchDescriptor {
   readonly payloadSha256: string;
 }
 
+/**
+ * 取得済みSnapshotとOutboxをREGISTER_BATCHESおよび送信処理へ引き継ぐ未確定ページ。
+ * RetryではYouTube APIを再取得せず、この情報が指す同じS3 Objectを再利用する。
+ */
 export interface PendingPage {
   readonly requestPageToken: string | null;
   readonly responseNextPageToken: string;
@@ -104,6 +113,7 @@ export interface NormalizedComment {
   readonly publishedAt: string;
 }
 
+/** YouTube APIの1レスポンスを再実行可能に固定した不変Snapshot。 */
 export interface CommentPageSnapshot {
   readonly schemaVersion: 'comment-page-v1';
   readonly streamId: string;
@@ -117,6 +127,7 @@ export interface CommentPageSnapshot {
   readonly comments: readonly NormalizedComment[];
 }
 
+/** Analyzerへ送信する、決定的に分割・直列化されたコメントBatch。 */
 export interface CommentBatchPayload {
   readonly schemaVersion: 'comment-batch-v1';
   readonly batchId: string;

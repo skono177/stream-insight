@@ -1,3 +1,7 @@
+/**
+ * Data Collector Lambdaの依存を組み立て、入力検証・安全なログ・エラー分類の境界を提供する。
+ * API Keyの値はSSMから実行時取得し、環境変数やログへ含めない。
+ */
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { S3Client } from '@aws-sdk/client-s3';
 import { SQSClient } from '@aws-sdk/client-sqs';
@@ -24,6 +28,7 @@ function requiredEnvironment(name: string): string {
 
 export interface ParameterReader { getParameter(name: string): Promise<string> }
 
+/** SSM SecureStringを復号して読み取り、AWS SDK例外をOperation Contractの分類へ変換する。 */
 export class SsmParameterReader implements ParameterReader {
   constructor(private readonly client: SSMClient) {}
   async getParameter(name: string): Promise<string> {
@@ -49,6 +54,10 @@ export class SsmParameterReader implements ParameterReader {
   }
 }
 
+/**
+ * 同一実行環境内でAPI Keyを共有しつつ、取得失敗時は失敗したPromiseを保持しない。
+ * 認証エラー時の明示的なrefreshによってローテーション後の値を再取得できる。
+ */
 export class CachedApiKeyProvider {
   private cached?: Promise<string>;
   constructor(private readonly reader: ParameterReader, private readonly parameterName: string) {}
@@ -67,6 +76,10 @@ export class CachedApiKeyProvider {
   }
 }
 
+/**
+ * YouTube認証エラー時だけAPI Keyを1回再取得するDecorator。
+ * 同じKeyだった場合は元の認証エラーを返し、無制限な再試行を防ぐ。
+ */
 export class RefreshingYouTubeClient implements YouTubeClient {
   constructor(
     private readonly provider: CachedApiKeyProvider,
@@ -125,6 +138,7 @@ function productionDependencies(context: Context): OperationDependencies {
   };
 }
 
+/** 入力検証からOperation実行までを安全な構造化ログで囲むLambda handlerを生成する。 */
 export function createHandler(
   dependenciesFactory: (context: Context) => OperationDependencies,
   logger: Logger = consoleLogger,

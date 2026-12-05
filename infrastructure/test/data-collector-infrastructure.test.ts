@@ -65,6 +65,7 @@ test('Data Collector IAM is limited to logs, prefix-scoped outbox access, one qu
     'sqs:SendMessage', 'ssm:GetParameter'].sort());
   const listBucket = statements.find((item) => item.Action === 's3:ListBucket');
   assert.ok(listBucket);
+  // ListBucketはBucket ARNに付与し、Conditionでoutbox prefixだけに絞る必要がある。
   assert.doesNotMatch(JSON.stringify(listBucket.Resource), /outbox\/\*/);
   assert.deepEqual(listBucket.Condition, { StringLike: { 's3:prefix': ['outbox/*'] } });
   const objectAccess = statements.find((item) => Array.isArray(item.Action) && item.Action.includes('s3:GetObject'));

@@ -1,3 +1,7 @@
+/**
+ * Data Collectorが出力を許可する構造化ログ項目。
+ * API Key、コメント本文、Lambda event全体を型の境界から除外する。
+ */
 export interface LogFields {
   readonly event: 'operation_succeeded' | 'operation_failed';
   readonly awsRequestId: string;

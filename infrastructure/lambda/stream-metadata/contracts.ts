@@ -1,3 +1,7 @@
+/**
+ * Stream Metadata LambdaとStep Functions間のOperation Contract。
+ * 収集開始、Batch登録、収集停止、分析失敗を独立した冪等Operationとして表す。
+ */
 export type Operation =
   | 'START_COLLECTION'
   | 'REGISTER_BATCHES'

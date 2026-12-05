@@ -1,3 +1,7 @@
+/**
+ * Step Functionsから受け取る4 Operationを厳密に検証する。
+ * 未知fieldを拒否し、JSONで精度を失う内部BIGINTは10進文字列のまま保持する。
+ */
 import {
   BatchDescriptor,
   Checkpoint,
@@ -166,6 +170,7 @@ function send(input: Record<string, unknown>): SendRegisteredBatchesInput {
   };
 }
 
+/** Operation判別前に全fieldとOperation間の整合性を検証する。 */
 export function validateInput(value: unknown): DataCollectorInput {
   const input = object(value, 'input');
   const operation = string(input.operation, 'operation');

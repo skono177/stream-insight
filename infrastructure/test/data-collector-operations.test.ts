@@ -156,6 +156,7 @@ test('resends every deterministic Outbox after a partial SQS success', async () 
   assert.equal(setup.queue.messages.length, 1);
 
   setup.queue.failAt = null;
+  // Standard Queueは重複を許容するため、Retryでは未送信分だけでなく同じOutbox列全体を再送する。
   const sent = await executeOperation(sendInput, constrained) as SendRegisteredBatchesOutput;
   assert.equal(sent.sentBatchCount, collected.pendingPage.batches.length);
   assert.equal(setup.queue.messages.length, collected.pendingPage.batches.length + 1);

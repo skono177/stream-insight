@@ -7,6 +7,7 @@ import { batchId, canonicalJson, sha256, splitBatches, sqsJson } from '../lambda
 import { normalizeTimestamp } from '../lambda/data-collector/timestamps';
 
 test('canonical-json-v1 and sqs-json-v1 match the cross-language golden vector', () => {
+  // 同じfixtureをPython独立実装でも読むことで、TypeScriptだけの自己整合テストにしない。
   const fixture = JSON.parse(readFileSync(join(__dirname, '..', '..', 'test', 'fixtures',
     'canonical-json-v1-golden.json'), 'utf8')) as {
       input: unknown;

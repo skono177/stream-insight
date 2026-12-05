@@ -1,3 +1,7 @@
+/**
+ * Migration directoryを厳格に検証し、実行順とchecksumを決定する。
+ * OSや列挙順に依存しないASCII順とUTF-8 bytesを使用し、同じ資産から同じ定義を生成する。
+ */
 import { createHash } from 'node:crypto';
 import { Dirent, readFileSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -129,6 +133,7 @@ function calculateChecksum(
   return hash.digest('hex');
 }
 
+/** 不正なMigration資産を実行前に拒否し、version順の不変な定義を返す。 */
 export function discoverMigrations(root: string): readonly MigrationDefinition[] {
   let entries: Dirent[];
   try {
