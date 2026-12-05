@@ -69,6 +69,7 @@ function schemaConstraints(): DataApiStatementResult {
   };
 }
 
+// 呼び出し順と注入した障害を同時に観測し、transaction境界と再試行範囲を固定する。
 class FakeDataApi implements DataApi {
   readonly calls: string[] = [];
   preflightFailures = 0;

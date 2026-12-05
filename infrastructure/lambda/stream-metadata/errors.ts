@@ -1,3 +1,7 @@
+/**
+ * PostgreSQL/接続エラーをStep FunctionsのRetry契約に使う安定した分類へ変換する。
+ * COMMIT結果不明は通常のtransaction retryと分離し、二重更新を防ぐ。
+ */
 export type ErrorClassification =
   | 'VALIDATION'
   | 'STATE_CONFLICT'
@@ -10,6 +14,7 @@ export type ErrorClassification =
   | 'TIME_BUDGET'
   | 'UNEXPECTED';
 
+/** ログへ出してよい分類とSQLSTATEだけを保持するStream Metadata固有エラー。 */
 export class StreamMetadataError extends Error {
   public readonly cause?: unknown;
 

@@ -1,3 +1,7 @@
+/**
+ * Auroraへ接続するLambda用の隔離ネットワークを構築する。
+ * NAT Gatewayを置かず、必要なAWSサービスには明示したVPC Endpoint経由で到達させる。
+ */
 import { Stack, StackProps } from 'aws-cdk-lib';
 import {
   GatewayVpcEndpoint,
@@ -8,6 +12,7 @@ import {
 } from 'aws-cdk-lib/aws-ec2';
 import { Construct } from 'constructs';
 
+/** VPC、アプリケーション共通Security Group、S3 Gateway Endpointを公開するStack。 */
 export class NetworkStack extends Stack {
   public readonly vpc: Vpc;
   public readonly applicationSecurityGroup: SecurityGroup;

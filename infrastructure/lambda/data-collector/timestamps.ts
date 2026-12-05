@@ -1,7 +1,12 @@
+/**
+ * RFC 3339 timestampをUTCマイクロ秒へ正規化する。
+ * PostgreSQLおよびPython互換実装と一致させるため、7桁目以降はties-to-evenで丸める。
+ */
 import { validationError } from './errors';
 
 const TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;
 
+/** timezone offsetを解釈し、ties-to-even丸め後のUnix epochマイクロ秒を返す。 */
 export function timestampMicros(value: string, label = 'timestamp'): bigint {
   const match = TIMESTAMP.exec(value);
   if (!match) throw validationError(`${label} must be a UTC-compatible RFC 3339 timestamp`);

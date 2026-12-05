@@ -1,3 +1,7 @@
+/**
+ * Stream Metadataの4 OperationをDB transaction内で実行する。
+ * Retryでは保存済み状態との完全一致を確認し、同じ要求による重複更新を避ける。
+ */
 import {
   MarkAnalysisFailedInput,
   MarkAnalysisFailedOutput,
@@ -272,6 +276,7 @@ async function markAnalysisFailed(db: SqlExecutor, input: MarkAnalysisFailedInpu
   return { streamId: input.streamId, collectionJobId: input.collectionJobId, analysisStatus: 'FAILED' };
 }
 
+/** 検証済みOperationを対応する冪等なDB更新へ振り分ける。 */
 export async function executeOperation(db: SqlExecutor, input: StreamMetadataInput): Promise<StreamMetadataOutput> {
   switch (input.operation) {
     case 'START_COLLECTION': return startCollection(db, input);

@@ -1,3 +1,7 @@
+/**
+ * Raw Data用S3 BucketとAurora Serverless v2を所有する永続化層のStack。
+ * Compute側からライフサイクルを分離し、他Stackには必要なConstructだけを公開する。
+ */
 import { Duration, RemovalPolicy, Stack, StackProps } from 'aws-cdk-lib';
 import { IVpc, SecurityGroup, SubnetType } from 'aws-cdk-lib/aws-ec2';
 import {
@@ -14,6 +18,7 @@ export interface StorageStackProps extends StackProps {
   readonly vpc: IVpc;
 }
 
+/** Raw Data BucketとAurora Clusterを構築し、BackendStackへ参照を渡す。 */
 export class StorageStack extends Stack {
   public readonly rawDataBucket: Bucket;
   public readonly databaseCluster: DatabaseCluster;

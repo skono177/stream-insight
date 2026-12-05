@@ -105,6 +105,7 @@ test('412 path GETs and verifies the existing immutable Object bytes', async () 
 });
 
 test('recovers a saved Object after an unknown Put outcome', async () => {
+  // timeout後に実際は保存済みだった状況を、GET結果の遷移で再現する。
   const bytes = Buffer.from('{"saved":true}');
   const store = new SequencedStore([null, bytes],
     new DataCollectorError('S3_TRANSIENT', 'unknown', 'TimeoutError'));

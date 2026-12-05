@@ -1,3 +1,7 @@
+/**
+ * S3を不変Outboxとして扱うための条件付き書き込みと整合性検証。
+ * 書き込み結果が不明でもObjectを再取得し、保存済みbytesを次の処理の正とする。
+ */
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { DataCollectorError, awsErrorCode, awsErrorName, awsHttpStatus, awsPermanentError,
   isAwsAuthorizationError, isAwsServerError, isAwsThrottling, isAwsTimeout, isAwsTransportError } from './errors';
@@ -8,6 +12,7 @@ export interface ObjectStore {
   putIfAbsent(key: string, bytes: Uint8Array): Promise<'stored' | 'exists'>;
 }
 
+/** S3 GetObject/PutObjectを、再実行可能な不変Object操作へ変換する。 */
 export class S3ObjectStore implements ObjectStore {
   constructor(private readonly client: S3Client, private readonly bucketName: string) {}
 
@@ -31,6 +36,7 @@ export class S3ObjectStore implements ObjectStore {
     }
   }
 
+  /** `If-None-Match: *`により、同じkeyの最初の書き込みだけを成立させる。 */
   async putIfAbsent(key: string, bytes: Uint8Array): Promise<'stored' | 'exists'> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
@@ -62,6 +68,10 @@ export class S3ObjectStore implements ObjectStore {
   }
 }
 
+/**
+ * 同じkeyへの競合時は勝者の実bytesを返す。
+ * Put結果不明時にもGETで回収するため、Retryで別の取得結果を採用しない。
+ */
 export async function writeFirstWriterWins(
   store: ObjectStore,
   key: string,
@@ -83,6 +93,7 @@ export async function writeFirstWriterWins(
   return { bytes: winner, created: false };
 }
 
+/** 既存Objectを含めてSHA-256を検証し、同じkeyが異なる内容を表さないことを保証する。 */
 export async function writeImmutable(
   store: ObjectStore,
   key: string,

@@ -1,3 +1,7 @@
+/**
+ * Stream Metadata Lambdaが記録を許可する項目のallowlist。
+ * IAM token、接続設定、SQL parameter、入力event全体をログ境界へ渡さない。
+ */
 import { ErrorClassification } from './errors';
 
 export interface SafeLogEntry {

@@ -1,3 +1,7 @@
+/**
+ * CloudFormation Custom ResourceからMigrationを実行し、必ず規定形式の応答を返す。
+ * 失敗理由はログやResponseURLへ漏らさず、安定したError codeだけを公開する。
+ */
 import { request } from 'node:https';
 import { join } from 'node:path';
 import { CloudFormationCustomResourceEvent, Context } from 'aws-lambda';
@@ -103,6 +107,7 @@ function putResponse(response: ResponseRequest): Promise<number> {
   });
 }
 
+/** CloudFormationの一度限りのResponseURLへ、時間を制限してSUCCESS/FAILEDを通知する。 */
 export async function sendCloudFormationResponse(
   event: CloudFormationCustomResourceEvent,
   status: ResponseStatus,
@@ -138,7 +143,7 @@ export async function sendCloudFormationResponse(
       });
       if (statusCode >= 200 && statusCode < 300) return;
     } catch {
-      // Retry below without retaining URL-derived transport errors.
+      // URL由来のtransport errorを保持せず、下の待機処理から再試行する。
     }
     if (attempt < 3) {
       await sleep(attempt * 100);
@@ -147,6 +152,7 @@ export async function sendCloudFormationResponse(
   throw new MigrationError('RESPONSE_SEND', 'CloudFormation response failed after retries');
 }
 
+/** Create/Update/Deleteの差異と応答保証を注入可能にしたCustom Resource handlerを生成する。 */
 export function createHandler(dependencies: HandlerDependencies = {}) {
   const runMigrations = dependencies.runMigrations ?? defaultRunMigrations;
   const responseSender = dependencies.sendResponse ?? sendCloudFormationResponse;

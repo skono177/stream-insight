@@ -1,6 +1,7 @@
+/** PostgreSQLとRFC 3339のtimestampを同じ瞬間として比較するための変換処理。 */
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)$/;
 
-/** Convert a PostgreSQL/RFC 3339 timestamp to PostgreSQL's microsecond precision. */
+/** PostgreSQL/RFC 3339 timestampをties-to-evenでマイクロ秒精度へ揃える。 */
 export function timestampInstant(value: Date | string | null): bigint | null {
   if (value === null) return null;
   if (value instanceof Date) return BigInt(value.getTime()) * 1_000n;

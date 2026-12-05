@@ -1,3 +1,7 @@
+/**
+ * YouTube Data API v3をData Collector固有の動画・コメントモデルへ変換する。
+ * API Keyは`x-goog-api-key` headerで送り、URLやエラーメッセージへ含めない。
+ */
 import { DataCollectorError, isAwsTransportError } from './errors';
 import { normalizeTimestamp } from './timestamps';
 
@@ -76,6 +80,7 @@ function youtubeError(status: number, reason?: string): DataCollectorError {
   return new DataCollectorError('UNEXPECTED', 'YouTube request failed', normalized, status);
 }
 
+/** videos.listとliveChatMessages.listをAPI Key認証で呼び出すClient。 */
 export class ApiKeyYouTubeClient implements YouTubeClient {
   constructor(
     private readonly apiKey: string,

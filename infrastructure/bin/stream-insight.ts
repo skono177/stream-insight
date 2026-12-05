@@ -1,3 +1,7 @@
+/**
+ * Stream Insightの各Stackを組み立てるCDKエントリーポイント。
+ * ConstructをPropsで受け渡すことで、CDKにCross-stack referenceとデプロイ順序を解決させる。
+ */
 import { App, Tags } from 'aws-cdk-lib';
 import { NetworkStack } from '../lib/network-stack';
 import { StorageStack } from '../lib/storage-stack';

@@ -1,3 +1,7 @@
+/**
+ * Lambda、SQSおよびDBマイグレーションを構築するアプリケーション層のStack。
+ * 永続リソースは他Stackから受け取り、実行主体ごとの最小権限をここで定義する。
+ */
 import { CustomResource, Duration, RemovalPolicy, Stack, StackProps } from 'aws-cdk-lib';
 import { PolicyStatement, Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
 import { Runtime } from 'aws-cdk-lib/aws-lambda';
@@ -19,6 +23,7 @@ export interface BackendStackProps extends StackProps {
   readonly rawDataBucket: IBucket;
 }
 
+/** アプリケーションLambdaと、その実行に必要な連携リソースを構築する。 */
 export class BackendStack extends Stack {
   constructor(scope: Construct, id: string, props: BackendStackProps) {
     super(scope, id, props);

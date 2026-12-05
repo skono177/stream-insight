@@ -1,3 +1,7 @@
+/**
+ * 4つのData Collector Operationを実行し、YouTube取得・S3 Outbox・SQS送信を連携する。
+ * COLLECT_COMMENTSはページを未確定状態で保存し、SEND_REGISTERED_BATCHESだけが送信後のCheckpointを返す。
+ */
 import {
   CollectCommentsInput,
   CollectCommentsOutput,
@@ -136,6 +140,7 @@ async function collect(input: CollectCommentsInput, dependencies: OperationDepen
   let snapshotBytes = await dependencies.store.get(snapshotObjectKey);
   let snapshot: CommentPageSnapshot;
   if (snapshotBytes !== null) {
+    // Retryでは取得結果が変化し得るYouTube APIを呼ばず、最初に確定したSnapshotを再利用する。
     snapshot = parseSnapshot(snapshotBytes);
     verifySnapshotIdentity(snapshot, input);
   } else {
@@ -231,6 +236,7 @@ async function send(input: SendRegisteredBatchesInput, dependencies: OperationDe
     requireTimeBudget(dependencies);
     await dependencies.queue.send(body);
   }
+  // Standard Queueの重複送信は許容し、全送信が成功した呼び出しだけがCheckpointを前進させる。
   return {
     sentBatchCount: input.pendingPage.batches.length,
     offlineAt: input.pendingPage.offlineAt,
@@ -243,6 +249,7 @@ async function send(input: SendRegisteredBatchesInput, dependencies: OperationDe
   };
 }
 
+/** Operationごとの外部I/Oを振り分け、常にContractで定義した出力だけを返す。 */
 export async function executeOperation(
   input: DataCollectorInput,
   dependencies: OperationDependencies,

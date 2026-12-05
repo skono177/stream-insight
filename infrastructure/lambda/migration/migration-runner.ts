@@ -1,3 +1,7 @@
+/**
+ * schema_migrationsの整合性を検証し、未適用Migrationをversion順に実行する。
+ * transaction-scoped advisory lockにより、並行Custom Resource実行でも同じversionを二重適用しない。
+ */
 import { Field, SqlParameter } from '@aws-sdk/client-rds-data';
 import { DataApi, DataApiStatementResult } from './data-api';
 import { MigrationDefinition, MigrationError } from './migration-definition';
@@ -105,6 +109,7 @@ function versionParameter(version: number): SqlParameter {
   return { name: 'version', value: { longValue: version } };
 }
 
+/** preflight、schema drift検証、lock取得、Migration transactionを統括する。 */
 export class MigrationRunner {
   private readonly sleep: (milliseconds: number) => Promise<void>;
   private readonly random: () => number;
@@ -123,6 +128,7 @@ export class MigrationRunner {
     this.log = dependencies.log ?? ((entry) => console.log(JSON.stringify(entry)));
   }
 
+  /** 全定義を検証し、適用済みchecksumと一致する未適用Migrationだけを順に処理する。 */
   async run(migrations: readonly MigrationDefinition[]): Promise<void> {
     const startedAt = Date.now();
     this.log({ event: 'migration_start', migrationCount: migrations.length });
@@ -351,6 +357,7 @@ export class MigrationRunner {
         return;
       } catch (error) {
         if (commitStarted) {
+          // COMMIT開始後は適用済みか判定できないため、rollbackや同一versionの再実行をしない。
           throw new MigrationError(
             'TRANSACTION_INDETERMINATE',
             `Commit result is indeterminate for version ${migration.version}`,

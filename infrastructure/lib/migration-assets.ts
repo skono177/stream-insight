@@ -1,3 +1,7 @@
+/**
+ * Migration Lambdaへ同梱するSQL資産の場所と内容ハッシュを管理する。
+ * パスとbytesを長さ付きで連結し、ファイル境界が異なる資産を同一入力として扱わない。
+ */
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { discoverMigrations } from '../lambda/migration/migration-definition';
@@ -12,6 +16,7 @@ function updateFrame(hash: ReturnType<typeof createHash>, value: string | Buffer
   hash.update(bytes);
 }
 
+/** Migration資産のパスと内容から、Custom Resource更新判定用の決定的ハッシュを返す。 */
 export function calculateMigrationBundleHash(migrationsRoot: string): string {
   const migrations = discoverMigrations(migrationsRoot);
   const hash = createHash('sha256');
@@ -25,6 +30,7 @@ export function calculateMigrationBundleHash(migrationsRoot: string): string {
   return hash.digest('hex');
 }
 
+/** CDKプロジェクトを基準に、Migration資産とcopy scriptの配置を解決する。 */
 export function migrationPaths(projectRoot: string): {
   readonly root: string;
   readonly copyScript: string;
