@@ -1,5 +1,6 @@
 /**
- * CloudFormation Custom ResourceからMigrationを実行し、必ず規定形式の応答を返す。
+ * CloudFormation Custom ResourceからMigrationを実行し、SUCCESS/FAILED応答を規定形式で送信する。
+ * ResponseURLへの送信は最大3回試行し、送信不能時はRESPONSE_SENDエラーとして失敗する。
  * 失敗理由はログやResponseURLへ漏らさず、安定したError codeだけを公開する。
  */
 import { request } from 'node:https';
@@ -152,7 +153,7 @@ export async function sendCloudFormationResponse(
   throw new MigrationError('RESPONSE_SEND', 'CloudFormation response failed after retries');
 }
 
-/** Create/Update/Deleteの差異と応答保証を注入可能にしたCustom Resource handlerを生成する。 */
+/** Migration実行処理とCloudFormation応答送信処理を依存性注入可能にしたCustom Resource handlerを生成する。 */
 export function createHandler(dependencies: HandlerDependencies = {}) {
   const runMigrations = dependencies.runMigrations ?? defaultRunMigrations;
   const responseSender = dependencies.sendResponse ?? sendCloudFormationResponse;
