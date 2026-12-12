@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { Construct } from 'constructs';
 import { calculateMigrationBundleHash, migrationPaths } from './migration-assets';
+import { createCollectionWorkflow } from './collection-workflow';
 
 export interface BackendStackProps extends StackProps {
   readonly databaseCluster: DatabaseCluster;
@@ -270,5 +271,11 @@ export class BackendStack extends Stack {
     streamMetadataFunction.node.addDependency(databaseMigration);
     props.databaseCluster.grantConnect(streamMetadataFunction, 'stream_metadata_user');
     props.databaseCluster.connections.allowDefaultPortFrom(props.applicationSecurityGroup);
+
+    createCollectionWorkflow(this, {
+      resourceNamePrefix,
+      dataCollectorFunction,
+      streamMetadataFunction,
+    });
   }
 }
