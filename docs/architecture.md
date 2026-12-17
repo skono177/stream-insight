@@ -416,12 +416,15 @@ Output：
 Step Functionsは`streamStatus`により次のように分岐する。
 
 - `UPCOMING`：Collection Jobを作成せず30秒Wait後に同じVideo IDを再取得する。Step Functionsが最初の取得前に`streamStartWaitStartedAt`を一度だけ確定して保持し、その時点から30分を上限とする。超過時は`STREAM_START_TIMEOUT`で失敗する
-- `LIVE`：Execution開始から30分未満で、`startedAt`と`youtubeLiveChatId`が非NULLの場合だけ`START_COLLECTION`へ進む。deadlineちょうどは開始不可とし、直前のWait、Lambda Retry、API応答時間も30分へ含める
+- `LIVE`：`startedAt`と`youtubeLiveChatId`を検証し、`collectionStartedAt`を確定した後、Execution開始から30分未満の場合だけ`START_COLLECTION`へ直接進む。deadlineちょうどは開始不可とし、直前のWait、Lambda Retry、API応答時間も判定へ含める
 - `LIVE`で`startedAt`または`youtubeLiveChatId`がNULL：`LIVE_CHAT_UNAVAILABLE`として収集を開始せず失敗する
 - `ENDED`：新規Collection Jobを作成せず、収集対象外として正常終了する
 
 開始待ちの30秒間隔・最大30分はPoC初期値とし、Lambda内では待機しない。
 YouTube APIの一時エラーRetry時間も同じ30分の経過時間へ含め、Retryで開始時刻を更新しない。
+この保証は直前Choiceの評価時点までであり、Choice通過後のStep Functions内部遅延、Lambda実行開始時刻、
+DB COMMIT時刻が30分以内であることまでは保証しない。DB更新時刻まで厳密に制限する場合は、
+deadlineを`START_COLLECTION`へ渡してDB処理前に検証するContract変更を別Issueで設計する。
 
 #### 4.3.3. `COLLECT_COMMENTS`
 

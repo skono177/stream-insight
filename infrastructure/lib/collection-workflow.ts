@@ -335,7 +335,7 @@ export function createCollectionWorkflow(
   waitForLive.next(getStreamMetadata);
   streamStatus.when(sfn.Condition.stringEquals('$.streamMetadata.streamStatus', 'UPCOMING'), checkStartDeadline)
     .when(sfn.Condition.stringEquals('$.streamMetadata.streamStatus', 'ENDED'), endWithoutCollection)
-    .when(sfn.Condition.stringEquals('$.streamMetadata.streamStatus', 'LIVE'), checkLiveStartDeadline)
+    .when(sfn.Condition.stringEquals('$.streamMetadata.streamStatus', 'LIVE'), validateLiveMetadata)
     .otherwise(failBeforeCollection);
   checkStartDeadline
     .when(sfn.Condition.jsonata('{% $toMillis($states.context.State.EnteredTime) >= '
@@ -344,13 +344,14 @@ export function createCollectionWorkflow(
   checkLiveStartDeadline
     .when(sfn.Condition.jsonata('{% $toMillis($states.context.State.EnteredTime) >= '
       + '$toMillis($states.input.streamStartDeadline) %}'), failStreamStartTimeout)
-    .otherwise(validateLiveMetadata);
+    .otherwise(startCollection);
   validateLiveMetadata.when(sfn.Condition.and(
     sfn.Condition.isString('$.streamMetadata.startedAt'),
     sfn.Condition.isString('$.streamMetadata.youtubeLiveChatId'),
   ), prepareCollectionStart).otherwise(failLiveChatUnavailable);
 
-  prepareCollectionStart.next(startCollection).next(collectComments).next(registerBatches)
+  prepareCollectionStart.next(checkLiveStartDeadline);
+  startCollection.next(collectComments).next(registerBatches)
     .next(sendRegisteredBatches).next(commitCheckpoint).next(collectionEndChoice);
   prepareStartRecoveryAttempt.next(startRecoveryChoice);
   startRecoveryChoice.when(sfn.Condition.numberLessThan('$.startRecoveryAttempt', 3), waitStartRecovery)

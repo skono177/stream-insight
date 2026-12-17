@@ -672,8 +672,14 @@ Stream Metadata Lambdaが`collection_jobs.observationStartedAt`と
 `LIVE`でも`startedAt`または`youtubeLiveChatId`がない場合は`LIVE_CHAT_UNAVAILABLE`で失敗する。
 開始待ちの基準はStep Functionsが最初の取得前に一度だけ確定する`streamStartWaitStartedAt`とし、
 YouTube APIの一時エラーRetryを含めて30分を超えた場合に終了する。Retryで基準時刻を更新しない。
-`LIVE`応答も`START_COLLECTION`の直前にdeadlineを確認し、deadlineちょうどまたは超過後は
-`STREAM_START_TIMEOUT`とする。これによりdeadline直前の30秒WaitやAPI Retryで期限を超えた場合も開始しない。
+`LIVE`応答は必須メタデータを検証して`collectionStartedAt`を確定した後、`START_COLLECTION`の直前に
+deadlineを確認する。deadlineちょうどまたは超過後は`STREAM_START_TIMEOUT`とし、期限内の場合だけ
+Choiceの成功経路から`START_COLLECTION`へ直接遷移する。結果不明時の再実行は開始済みJobの回収であるため、
+この初回deadline Choiceへ戻さず、固定済みの同じInputで`START_COLLECTION`を再実行する。
+
+保証するのは直前Choiceの評価時点でdeadline未到達であることまでとする。Choice通過後のStep Functions内部遅延、
+Lambda実行開始時刻、DB COMMIT時刻がdeadline前であることは保証しない。将来DB更新時刻まで厳密に保証する場合は、
+deadlineを`START_COLLECTION`へ渡してDB処理前に検証するContract変更を別Issue候補とする。
 
 コメント取得の成功応答に`offlineAt`が含まれる場合も、Snapshot、Batch登録、SQS送信、
 checkpoint確定を完了してから最終メタデータ取得へ進む。`liveChatEnded`エラーによる終了遷移は

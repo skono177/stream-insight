@@ -139,8 +139,8 @@ test('connects collection states in registration-before-send and send-before-che
   const states = resources().definition.States;
   assert.equal(resources().definition.StartAt, 'InitializeCollectionWorkflow');
   assert.equal(states.InitializeCollectionWorkflow.Next, 'GetStreamMetadata');
-  assert.equal(states.StreamStatus.Choices?.find((choice) => choice.Next === 'CheckLiveStartDeadline')?.Next,
-    'CheckLiveStartDeadline');
+  assert.equal(states.StreamStatus.Choices?.find((choice) => choice.Next === 'ValidateLiveMetadata')?.Next,
+    'ValidateLiveMetadata');
   assert.equal(states.StartCollection.Next, 'CollectComments');
   assert.equal(states.CollectComments.Next, 'RegisterBatches');
   assert.equal(states.RegisterBatches.Next, 'SendRegisteredBatches');
@@ -184,7 +184,9 @@ test('checks the 30-minute deadline before every LIVE start and uses distinct fa
   assert.equal(states.CheckStartDeadline.Default, 'WaitForLive');
   assert.equal(states.CheckLiveStartDeadline.Choices?.[0].Condition, expectedCondition);
   assert.equal(states.CheckLiveStartDeadline.Choices?.[0].Next, 'FailStreamStartTimeout');
-  assert.equal(states.CheckLiveStartDeadline.Default, 'ValidateLiveMetadata');
+  assert.equal(states.ValidateLiveMetadata.Choices?.[0].Next, 'PrepareCollectionStart');
+  assert.equal(states.PrepareCollectionStart.Next, 'CheckLiveStartDeadline');
+  assert.equal(states.CheckLiveStartDeadline.Default, 'StartCollection');
   assert.equal(states.ValidateLiveMetadata.Default, 'FailLiveChatUnavailable');
   assert.equal(states.StreamStatus.Default, 'FailBeforeCollection');
   assert.equal(states.GetStreamMetadata.Catch?.[0].Next, 'CheckStartDeadline');
@@ -193,12 +195,14 @@ test('checks the 30-minute deadline before every LIVE start and uses distinct fa
   assert.equal(states.FailBeforeCollection.Error, 'COLLECTION_NOT_STARTED');
 
   const deadline = Date.parse('2026-12-05T00:30:00.000Z');
-  const beforeDeadline = ['2026-12-05T00:00:00.000Z', '2026-12-05T00:29:59.000Z'];
-  const atOrAfterDeadline = ['2026-12-05T00:30:00.000Z', '2026-12-05T00:30:20.000Z'];
+  const beforeDeadline = ['2026-12-05T00:29:59.999Z'];
+  const atOrAfterDeadline = ['2026-12-05T00:30:00.000Z', '2026-12-05T00:30:00.001Z'];
   assert.ok(beforeDeadline.every((value) => Date.parse(value) < deadline));
   assert.ok(atOrAfterDeadline.every((value) => Date.parse(value) >= deadline));
   assert.equal(states.WaitForLive.Next, 'GetStreamMetadata');
   assert.equal(states.GetStreamMetadata.Next, 'StreamStatus');
+  assert.equal(states.WaitStartRecovery.Next, 'StartCollection',
+    '結果不明の回収では初回開始済みのJobをdeadlineで遮断しない');
 });
 
 test('projects only the public execution input into initialized workflow state', () => {
