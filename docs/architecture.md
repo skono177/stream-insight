@@ -169,8 +169,10 @@ youtubeLiveChatId
 streamStartWaitStartedAt（開始待ち中のみ）
 checkpoint
 pendingPage
-collectionStatus
-analysisStatus
+collectionFailed
+finalMetadataAttempt
+collectionStartedAt
+collectionStoppedAt
 ```
 
 `nextPageToken`を次回のData Collector Lambda呼び出しへ引き継ぐことで、
@@ -218,13 +220,7 @@ nextPageToken取得
   │   ↓
   │  collectionStatus?
   │    ├─ FAILED → analysisStatus=FAILED → Fail
-  │    └─ COMPLETED
-  │         ↓
-  │        Finalize Analysis (Analysis Finalizer Lambda)
-  │         ↓
-  │        未処理バッチあり？
-  │          ├─ Yes → Wait 10秒 → Finalize Analysis
-  │          └─ No  → analysisStatus=COMPLETED → End
+  │    └─ COMPLETED → analysisStatus=FINALIZING → 収集Workflow成功
   │
   └─ No
       ↓
@@ -235,12 +231,14 @@ Collect Comments
      ...
 ```
 
-Wait時間はYouTube Data APIから取得できるポーリング間隔を考慮して決定する。
+Wait時間はYouTube Data APIから取得できるポーリング間隔を秒へ切り上げ、
+`max(1, ceil(pollingIntervalMillis / 1000))`秒とする。
 
 一時的なエラーについてはStep FunctionsのRetry機能を利用する。
 
 配信またはLive Chatの終了検知時は6.5節の終了処理へ進み、
-最終メタデータ、収集状態および確定済み分析状態の保存成功後にワークフローを正常終了する。
+最終メタデータと収集状態の保存成功後に収集ワークフローを正常終了する。
+この成功は収集完了だけを表し、分析完了を表さない。
 
 収集TaskのRetry上限到達等はCatchから終了処理へ進み、
 `collectionStatus=FAILED`および`analysisStatus=FAILED`を記録してから異常終了する。
@@ -418,12 +416,15 @@ Output：
 Step Functionsは`streamStatus`により次のように分岐する。
 
 - `UPCOMING`：Collection Jobを作成せず30秒Wait後に同じVideo IDを再取得する。Step Functionsが最初の取得前に`streamStartWaitStartedAt`を一度だけ確定して保持し、その時点から30分を上限とする。超過時は`STREAM_START_TIMEOUT`で失敗する
-- `LIVE`：`startedAt`と`youtubeLiveChatId`が非NULLの場合だけ`START_COLLECTION`へ進む
+- `LIVE`：`startedAt`と`youtubeLiveChatId`を検証し、`collectionStartedAt`を確定した後、Execution開始から30分未満の場合だけ`START_COLLECTION`へ直接進む。deadlineちょうどは開始不可とし、直前のWait、Lambda Retry、API応答時間も判定へ含める
 - `LIVE`で`startedAt`または`youtubeLiveChatId`がNULL：`LIVE_CHAT_UNAVAILABLE`として収集を開始せず失敗する
 - `ENDED`：新規Collection Jobを作成せず、収集対象外として正常終了する
 
 開始待ちの30秒間隔・最大30分はPoC初期値とし、Lambda内では待機しない。
 YouTube APIの一時エラーRetry時間も同じ30分の経過時間へ含め、Retryで開始時刻を更新しない。
+この保証は直前Choiceの評価時点までであり、Choice通過後のStep Functions内部遅延、Lambda実行開始時刻、
+DB COMMIT時刻が30分以内であることまでは保証しない。DB更新時刻まで厳密に制限する場合は、
+deadlineを`START_COLLECTION`へ渡してDB処理前に検証するContract変更を別Issueで設計する。
 
 #### 4.3.3. `COLLECT_COMMENTS`
 
@@ -474,7 +475,8 @@ Output：
 `checkpoint.pollingIntervalMillis`はnullable、その他のfieldは必須とする。
 `pendingPage.offlineAt`もnullableとし、YouTube成功応答に`offlineAt`が存在する場合は
 UTC・小数秒6桁・末尾`Z`へ正規化して設定する。
-`pollingIntervalMillis`は0以上のsafe integerとし、Step FunctionsのWaitでは秒へ切り上げる。
+`pollingIntervalMillis`は0以上のsafe integerとし、Step FunctionsのWaitでは
+`max(1, ceil(pollingIntervalMillis / 1000))`秒へ変換する。
 初回要求ではYouTube API要求直前のUTC時刻を候補として保持し、正常応答時だけ
 `pendingPage.observationStartedAt`へ設定する。2回目以降はcheckpointの同じ値を引き継ぐ。
 `collectedCommentCount`は10進文字列の累積件数とし、Lambda内で`BigInt`加算する。
@@ -1327,7 +1329,10 @@ AuroraトランザクションのCommit後にSQSメッセージが再配信さ�
 
 ---
 
-### 5.4. 分析完了待ち・確定
+### 5.4. 将来の分析完了待ち・確定
+
+以下はAnalysis Finalizer実装後の別Workflowまたは親Workflowの責務であり、
+Issue #22で構築する収集Workflowには含めない。
 
 ```text
 STOP_COLLECTION
@@ -1340,7 +1345,7 @@ Analysis Finalizer Lambda
 Finalizer失敗・待機上限 → 失敗状態更新（別Task）→ Fail
 ```
 
-Step Functionsは`streams.endedAt`および収集終了状態の保存後、
+将来の分析Workflowは`streams.endedAt`および収集終了状態の保存後、
 `collectionStatus=COMPLETED`の場合だけAnalysis Finalizer Lambdaを呼び出す。
 `collectionStatus=FAILED`の場合は同じトランザクションで`analysisStatus=FAILED`を保存し、
 Finalizerを呼び出さずState Machine Executionを失敗させる。
@@ -1451,9 +1456,11 @@ PoC完了後、EventBridge等を利用した自動化を検討する。
 2. Step Functionsで`collectionStoppedAt`を一度だけ確定し、Execution ARN、内部`streamId`、`youtubeVideoId`、停止理由とともに保持する
 3. Data Collectorを最終メタデータ取得モードで呼び出し、`videos.list(part=snippet,liveStreamingDetails, id=youtubeVideoId)`からタイトル、実開始日時、実終了日時を再取得する。このモードではコメントを再送信しない
 4. Stream Metadata Lambdaへ必要項目を渡し、`streams`の最終メタデータと対象`collection_jobs`の終了状態を同一トランザクションで保存する。欠落のない収集と実終了日時の保存に成功した場合だけ`collectionStatus=COMPLETED`、`analysisStatus=FINALIZING`とし、それ以外は両方をFAILEDとする
-5. `collectionStatus=FAILED`の場合はFinalizerを呼び出さずFailへ遷移する
-6. `collectionStatus=COMPLETED`の場合だけAnalysis Finalizer Lambdaで送信済みバッチの分析完了を確認する。未処理の場合は10秒待機して再確認する
-7. 未処理バッチが0件になったら、`analysisStartAt`から終了時刻までの分析結果と`analysisEndAt`を確定し、`analysisStatus=COMPLETED`の保存成功後にのみ正常終了する
+5. `collectionStatus=FAILED`の場合は`analysisStatus=FAILED`を保存してFailへ遷移する
+6. `collectionStatus=COMPLETED`の場合は`analysisStatus=FINALIZING`を保存し、収集Workflowを正常終了する
+
+Analyzer・Analysis Finalizerの起動と`analysisStatus=COMPLETED`への更新は、
+将来の別Workflowまたは親Workflowが`collectionJobId`とDB状態を接続点として担当する。
 
 `streams.endedAt`には`liveStreamingDetails.actualEndTime`をUTCで保存する。
 収集停止時刻、現在時刻、予定終了時刻を代用しない。
@@ -1475,22 +1482,58 @@ Analysis Finalizerを呼び出さずFailへ遷移する。
 収集失敗がなく、実終了日時と終了状態を保存できた場合のみ`collectionStatus=COMPLETED`とする。
 `observationStartedAt`以降の`nextPageToken`系列に欠落がないこともCOMPLETEDの必須条件とする。
 `collectionStatus=COMPLETED`は収集完了、`analysisStatus=COMPLETED`はSQS消化後の分析確定を表す。
-State Machine Executionは両方がCOMPLETEDになった場合だけ正常終了する。
+Issue #22のState Machine Executionは`STOP_COLLECTION(COMPLETED)`の成功後に正常終了し、
+その時点の`analysisStatus=FINALIZING`を分析完了とは扱わない。
 
 DB保存は初回を含め最大4回、2秒・4秒・8秒のBackoffで再試行する。
 保存失敗またはCommit後の応答喪失では、保持済みの同じ終了要求を再送する。
 再試行で`collectionStoppedAt`を現在時刻へ置き換えない。
-DB保存のRetry上限到達時はFailとし、実行ID・エラー種別を記録して通知する。
+DB保存のRetry上限到達時はFailとし、実行ID・エラー種別を記録してAlarmの検知対象とする。
+PoCのAlarmには通知Actionを設定しない。
 DB障害時に収集状態まで保存できたとは扱わない。
+
+`START_COLLECTION`は同じ`executionArn`、`collectionStartedAt`、Stream情報によるRetryで、
+同一Executionの既存Jobを照合して内部IDを返せる。通常Retry後も結果不明の場合は、同じInputのまま
+30秒Waitを挟む結果回収を最大2回行う。別ExecutionのJobは`STATE_CONFLICT`とし引き継がない。
+3回目も結果を回収できない場合は、DBにRUNNING Jobが存在する可能性を残したまま
+`START_COLLECTION_OUTCOME_UNKNOWN`で失敗させ、成功や未成立とは断定しない。
+
+この失敗の手動復旧では、まず承認されたDB接続手段から`collection_jobs.execution_arn`を
+失敗Execution ARNで検索し、`streams`をJOINして`youtube_video_id`も一致することを確認する。
+
+- 0件の場合はSTARTが成立していないためSTOPを実行せず、再実行可能と判断する
+- 1件かつ`RUNNING`の場合だけ、取得した`streamId`、`collectionJobId`、保存済みtoken・件数、
+  Streamのtitle・startedAt・endedAtを使用して`STOP_COLLECTION(FAILED)`を実行する
+- `COMPLETED`または`FAILED`の場合は状態を変更せず、既存の終端入力との一致を確認する
+- Execution ARN、Video ID、Job IDのいずれかが一致しない場合や複数件の場合は復旧を停止する
+
+手動復旧の`collectionStoppedAt`は要求作成時に一度だけ確定し、再試行では同一の完全な
+`STOP_COLLECTION`入力を使用する。これにより既存Operationの冪等性で二重復旧を防ぐ。
 
 運用者は失敗したExecution ARNと`youtubeVideoId`を指定し、
 コメント収集を行わない終了処理専用の実行からメタデータ再取得・保存を再実行する。
 更新対象は元のCollection Jobとし、復旧実行のARNで別の収集ジョブを作らない。
 収集失敗履歴は保持し、欠けていた実終了日時だけを補完できるようにする。
-Finalizer失敗後に`analysisStatus=FINALIZING`が残った場合も、
-同じExecution ARNと`collectionJobId`を指定して`MARK_ANALYSIS_FAILED`を再実行し、
-`analysisStatus=FAILED`を保存する。収集は再開せず、分析結果も確定しない。
+将来のFinalizer失敗後に`analysisStatus=FINALIZING`が残った場合の復旧は、
+分析Workflowの実装Issueで定義する。
 手動停止・State Machine全体のタイムアウト等でCatchを実行できなかった場合も、この手順で補完する。
+
+Lambdaの`Sandbox.Timedout`とTaskの`States.Timeout`は、同一Inputの再実行が安全なOperationに対して
+最大2回Retryする。`Lambda.ClientExecutionTimeoutException`はLambdaサービス例外として扱う。
+timeout Retry上限到達後は、開始前メタデータ取得はdeadline判定、`START_COLLECTION`は上記結果回収、
+収集・登録・送信はFAILED終了処理、最終メタデータ取得は5回の明示カウンタ、
+`STOP_COLLECTION`は永続化失敗へそれぞれ遷移する。
+
+`LIVE_CHAT_ENDED`を最初のPage確定前に受けた場合は、`observationStartedAt`とMetricsがまだDBへ
+登録されていないためCOMPLETED終了の前提を満たさない。Checkpointの`observationStartedAt`がNULLなら
+収集失敗として`STOP_COLLECTION(FAILED)`へ進み、1 Page以上を確定済みの場合だけ通常の終了処理へ進む。
+
+収集Workflowのtimeoutは24時間とする。State Machine全体のtimeoutはState内のCatchを実行できないため、
+`ExecutionsTimedOut` AlarmとExecution historyから検知し、同じExecution ARNと保存済み状態を使用して
+`STOP_COLLECTION(FAILED)`を手動で再実行する。
+Standard WorkflowのExecution historyは25,000 eventが上限であり、通常時も収集1ループあたり
+約23 eventを使用する。最小1秒Waitでは約1,086ループで上限へ達し得るため、
+24時間timeoutより前に終了する可能性がある。長時間配信のExecution引継ぎは別Issueで扱う。
 
 実装時は、正常終了、実終了日時の反映遅延、Live Chatのみ終了、
 API取得失敗、DB Commit前の失敗・Commit後の応答喪失、

@@ -635,14 +635,12 @@ STOP_COLLECTION (Stream Metadata Lambda)
   ↓
 collectionStatus?
   ├── FAILED → analysisStatus=FAILED → Fail
-  └── COMPLETED
-        ↓
-       Finalize Analysis (Analysis Finalizer Lambda)
-        ↓
-       未処理バッチあり？
-         ├── Yes → Wait 10秒 → Finalize Analysis
-         └── No  → analysisStatus=COMPLETED → End
+  └── COMPLETED → analysisStatus=FINALIZING → 収集Workflow成功
 ```
+
+本State Machineは`STOP_COLLECTION`までを担当する。
+AnalyzerおよびAnalysis Finalizerは呼び出さず、Execution成功は収集完了だけを意味する。
+分析完了待ち・確定は将来の別Workflowまたは親Workflowへ分離する。
 
 Data Collector LambdaおよびStream Metadata Lambdaから返却された
 以下の情報をState Machineの実行状態として保持する。
@@ -674,17 +672,30 @@ Stream Metadata Lambdaが`collection_jobs.observationStartedAt`と
 `LIVE`でも`startedAt`または`youtubeLiveChatId`がない場合は`LIVE_CHAT_UNAVAILABLE`で失敗する。
 開始待ちの基準はStep Functionsが最初の取得前に一度だけ確定する`streamStartWaitStartedAt`とし、
 YouTube APIの一時エラーRetryを含めて30分を超えた場合に終了する。Retryで基準時刻を更新しない。
+`LIVE`応答は必須メタデータを検証して`collectionStartedAt`を確定した後、`START_COLLECTION`の直前に
+deadlineを確認する。deadlineちょうどまたは超過後は`STREAM_START_TIMEOUT`とし、期限内の場合だけ
+Choiceの成功経路から`START_COLLECTION`へ直接遷移する。結果不明時の再実行は開始済みJobの回収であるため、
+この初回deadline Choiceへ戻さず、固定済みの同じInputで`START_COLLECTION`を再実行する。
+
+保証するのは直前Choiceの評価時点でdeadline未到達であることまでとする。Choice通過後のStep Functions内部遅延、
+Lambda実行開始時刻、DB COMMIT時刻がdeadline前であることは保証しない。将来DB更新時刻まで厳密に保証する場合は、
+deadlineを`START_COLLECTION`へ渡してDB処理前に検証するContract変更を別Issue候補とする。
 
 コメント取得の成功応答に`offlineAt`が含まれる場合も、Snapshot、Batch登録、SQS送信、
 checkpoint確定を完了してから最終メタデータ取得へ進む。`liveChatEnded`エラーによる終了遷移は
-未処理の`pendingPage`がない場合だけ許可する。
+未処理の`pendingPage`がない場合だけ許可する。最初のPage確定前、すなわちCheckpointの
+`observationStartedAt`がNULLのまま`LIVE_CHAT_ENDED`となった場合は、Metrics未登録のため
+COMPLETEDにせず`STOP_COLLECTION(FAILED)`へ進む。
 
 ---
 
 ### 7.3. Wait
 
-Data Collector Lambdaから取得した`checkpoint.pollingIntervalMillis`を秒へ切り上げて、
+Data Collector Lambdaから取得した`checkpoint.pollingIntervalMillis`を
+`max(1, ceil(pollingIntervalMillis / 1000))`で秒へ切り上げて、
 次回のLambda実行までWaitする。
+
+0ms、1ms、999ms、1000msは1秒、1001msは2秒とする。
 
 短時間にYouTube Data APIを過剰に呼び出さないようにする。
 
@@ -701,18 +712,22 @@ Outbox登録後のSQS送信が失敗した場合、または送信成功応答�
 登録済みの同じS3 Outbox Payloadを再送信する。
 送信処理のRetryではYouTube Data APIを再取得しない。
 
+`Sandbox.Timedout`とTaskの`States.Timeout`は、全Operationが同一Inputの再実行に耐えることを前提に、
+2秒開始・2倍Backoff・最大2 retriesとする。`Lambda.ClientExecutionTimeoutException`は
+Lambdaサービス例外のRetryに含める。Lambda実行timeout、Task timeout、Workflow全体timeoutは区別し、
+Workflow全体timeoutはState内のRetry / Catchでは処理できない。
+
+`START_COLLECTION`の一時障害または結果不明が通常Retry後も継続した場合は、固定済みの
+`executionArn`、`collectionStartedAt`、Stream情報を変更せず、30秒Waitを挟む結果回収を最大2回行う。
+既存Jobが同じExecutionに属すれば既存Contractが内部IDを返し、別Executionに属すれば
+`STATE_CONFLICT`として回収しない。3回目の結果不明では`START_COLLECTION_OUTCOME_UNKNOWN`で失敗する。
+
 収集TaskのRetry上限到達時はCatchで終了処理へ進み、
 `collectionStatus=FAILED`と`analysisStatus=FAILED`を保存し、
 Analysis Finalizerを呼び出さずState Machine Executionを失敗として終了させる。
 
 終了時の最終メタデータ取得は初回を含め最大5回、30秒間隔のWaitで再試行する。
 DB保存は初回を含め最大4回、2秒・4秒・8秒のBackoffで再試行する。
-分析完了確認は10秒間隔で行い、待機開始から30分を上限とする。
-DLQへの移動等で未処理バッチが残ったまま上限へ到達した場合、
-または確定処理のRetry上限到達時は、
-Stream Metadata Lambdaによる`analysisStatus=FAILED`の保存を再試行してから
-State Machine Executionを失敗させる。Aurora障害で保存できない場合も
-Execution失敗を通知し、`architecture.md`の6.5節の復旧手順で同じジョブへ反映する。
 終了時の再試行・復旧手順は`architecture.md`の6.5節に従う。
 
 ---
@@ -734,7 +749,43 @@ Execution ARNと収集停止時刻を実行状態で保持し、再試行でも�
 
 実終了日時を取得・保存できない場合や収集失敗時は正常終了にせず、
 可能な範囲で失敗状態を保存してFailへ遷移する。
-DB保存自体に失敗した場合はCloudWatch Alarmで通知し、終了処理専用の実行で補完する。
+
+### 7.6. 実装方式・実行上限・監視
+
+- State Machine全体はJSONPathとし、時刻、deadline、polling秒数、試行回数を計算するStateだけJSONataを使用する
+- Lambdaは`payloadResponseOnly=true`の同期Request/Responseで呼び出し、成功OutputをOperation Contractの形で保持する
+- Workflow timeoutは24時間（86,400秒）とする
+- Step Functions専用Log Groupは保持7日、`ERROR`、`includeExecutionData=false`とする
+- `ExecutionsFailed`、`ExecutionsTimedOut`、`ExecutionThrottled` Alarmを作成し、PoCでは通知Actionを設定しない
+- 実行RoleはData Collector / Stream Metadata LambdaのInvokeとStep Functions Logs配信だけを許可し、S3、SQS、SSM、Aurora、Secrets Managerへ直接アクセスさせない
+
+Initialize後のStateは開始Input全体をmergeせず、`youtubeVideoId`とWorkflow内部fieldだけを新しいObjectへ格納する。
+ただし、Step FunctionsのExecution開始Input自体は履歴に保存されるため、将来の起動APIでも
+未知fieldを拒否し、API Key、コメント本文その他の機密情報を渡さない入力検証を必須とする。
+
+Data Collectorの`DataCollectorError.name`とStream Metadataの`StreamMetadataError.name`には
+各エラー分類文字列を設定し、直接Lambda統合の`Retry` / `Catch`は同じ文字列を`ErrorEquals`に使用する。
+Synthesized ASLが最適化Lambda統合ではなくLambda Function ARNを`Resource`に使用することは
+CDK assertionで確認する。実Executionでcustom error nameが同じ文字列として伝播することは
+AWS環境での結合テスト待ちであり、デプロイ前に一時エラーと恒久エラーを各1件以上発生させて確認する。
+
+StateにはS3 Object key、hash、token、timestamp、count、Batch Descriptorだけを保持し、
+コメント本文、Snapshot本文、SQS MessageBody、YouTube API response全体を含めない。
+Task / State / ExecutionのUTF-8 256 KiB上限に対し、現行YouTube APIの既定ページ上限を想定した
+500 Batch Descriptor、最大想定page token、Stream Metadata、登録結果およびCatch後のError / Causeを含む
+境界fixtureで確認する。外部tokenの長さに絶対上限がないため、これは現行APIでの最大想定値であり、
+あらゆる入力で256 KiB未満となる保証ではない。
+
+Standard Workflowは1 Executionあたり25,000 history eventが上限である。
+Retryなしでも収集1ループを約23 eventと見積もるため、最小1秒Waitでは約1,086ループ、
+待機時間だけなら約18分で上限へ近づく。Lambda実行時間を含めても24時間より先に到達し得るため、
+長時間配信のcontinue-as-new相当の引継ぎは別Issueで設計する。
+
+State Machine全体のtimeoutはState内Catchの対象外であり、`STOP_COLLECTION`を呼べず
+DBがRUNNINGのまま残る可能性がある。AlarmとExecution historyから検知し、
+同じExecution ARNと保存済み状態を使って`STOP_COLLECTION(FAILED)`を手動で再実行する。
+DB保存自体に失敗した場合はCloudWatch Alarmの状態を運用者が確認し、終了処理専用の実行で補完する。
+PoCでは通知Actionを設定しないため、自動通知は別Issueで扱う。
 
 ---
 
