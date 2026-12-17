@@ -31,6 +31,11 @@ const LAMBDA_SERVICE_ERRORS = [
   'Lambda.TooManyRequestsException',
 ];
 
+const LAMBDA_EXECUTION_TIMEOUT_ERRORS = [
+  'Sandbox.Timedout',
+  sfn.Errors.TIMEOUT,
+];
+
 const DATA_COLLECTOR_TRANSIENT_ERRORS = [
   'YOUTUBE_TRANSIENT',
   'SSM_TRANSIENT',
@@ -46,6 +51,12 @@ const STREAM_METADATA_TRANSIENT_ERRORS = [
   'TIME_BUDGET',
 ];
 
+const START_COLLECTION_RECOVERY_ERRORS = [
+  ...LAMBDA_SERVICE_ERRORS,
+  ...LAMBDA_EXECUTION_TIMEOUT_ERRORS,
+  ...STREAM_METADATA_TRANSIENT_ERRORS,
+];
+
 function addLambdaServiceRetry(task: tasks.LambdaInvoke): void {
   task.addRetry({
     errors: LAMBDA_SERVICE_ERRORS,
@@ -53,6 +64,15 @@ function addLambdaServiceRetry(task: tasks.LambdaInvoke): void {
     backoffRate: 2,
     maxAttempts: 6,
     jitterStrategy: sfn.JitterType.FULL,
+  });
+}
+
+function addLambdaExecutionTimeoutRetry(task: tasks.LambdaInvoke): void {
+  task.addRetry({
+    errors: LAMBDA_EXECUTION_TIMEOUT_ERRORS,
+    interval: Duration.seconds(2),
+    backoffRate: 2,
+    maxAttempts: 2,
   });
 }
 
@@ -90,6 +110,7 @@ function lambdaTask(
     retryOnServiceExceptions: false,
   });
   addLambdaServiceRetry(task);
+  addLambdaExecutionTimeoutRetry(task);
   return task;
 }
 
@@ -109,12 +130,13 @@ export function createCollectionWorkflow(
   props: CollectionWorkflowProps,
 ): CollectionWorkflowResources {
   const initialize = sfn.Pass.jsonata(scope, 'InitializeCollectionWorkflow', {
-    outputs: "{% $merge([$states.input, {'executionArn': $states.context.Execution.Id, " +
+    outputs: "{% {'youtubeVideoId': $states.input.youtubeVideoId, " +
+      "'executionArn': $states.context.Execution.Id, " +
       "'streamStartWaitStartedAt': $states.context.Execution.StartTime, " +
       "'streamStartDeadline': $fromMillis($toMillis($states.context.Execution.StartTime) + 1800000), " +
-      "'collectionFailed': false, 'errorCode': null, 'finalMetadataAttempt': 0, " +
+      "'collectionFailed': false, 'errorCode': null, 'finalMetadataAttempt': 0, 'startRecoveryAttempt': 0, " +
       "'checkpoint': {'nextPageToken': null, 'observationStartedAt': null, " +
-      "'pollingIntervalMillis': null, 'collectedCommentCount': '0'}}]) %}",
+      "'pollingIntervalMillis': null, 'collectedCommentCount': '0'}} %}",
   });
 
   const getStreamMetadata = lambdaTask(scope, 'GetStreamMetadata', props.dataCollectorFunction,
@@ -126,9 +148,18 @@ export function createCollectionWorkflow(
 
   const streamStatus = new sfn.Choice(scope, 'StreamStatus');
   const checkStartDeadline = sfn.Choice.jsonata(scope, 'CheckStartDeadline');
+  const checkLiveStartDeadline = sfn.Choice.jsonata(scope, 'CheckLiveStartDeadline');
   const waitForLive = new sfn.Wait(scope, 'WaitForLive', { time: sfn.WaitTime.duration(Duration.seconds(30)) });
   const endWithoutCollection = new sfn.Succeed(scope, 'EndWithoutCollection', {
     comment: '配信終了済みのためCollection Jobを作成せず正常終了する',
+  });
+  const failStreamStartTimeout = new sfn.Fail(scope, 'FailStreamStartTimeout', {
+    error: 'STREAM_START_TIMEOUT',
+    cause: 'The stream did not become collectible within 30 minutes',
+  });
+  const failLiveChatUnavailable = new sfn.Fail(scope, 'FailLiveChatUnavailable', {
+    error: 'LIVE_CHAT_UNAVAILABLE',
+    cause: 'The live stream does not expose the metadata required for collection',
   });
   const failBeforeCollection = new sfn.Fail(scope, 'FailBeforeCollection', {
     error: 'COLLECTION_NOT_STARTED',
@@ -154,6 +185,17 @@ export function createCollectionWorkflow(
       },
     }), '$.collection');
   addStreamMetadataRetry(startCollection);
+  const prepareStartRecoveryAttempt = sfn.Pass.jsonata(scope, 'PrepareStartRecoveryAttempt', {
+    outputs: "{% $merge([$states.input, {'startRecoveryAttempt': $states.input.startRecoveryAttempt + 1}]) %}",
+  });
+  const startRecoveryChoice = new sfn.Choice(scope, 'StartRecoveryChoice');
+  const waitStartRecovery = new sfn.Wait(scope, 'WaitStartRecovery', {
+    time: sfn.WaitTime.duration(Duration.seconds(30)),
+  });
+  const failStartOutcomeUnknown = new sfn.Fail(scope, 'FailStartCollectionOutcomeUnknown', {
+    error: 'START_COLLECTION_OUTCOME_UNKNOWN',
+    cause: 'The collection job may have been committed but its identifiers could not be recovered',
+  });
 
   const collectComments = lambdaTask(scope, 'CollectComments', props.dataCollectorFunction,
     sfn.TaskInput.fromObject({
@@ -207,6 +249,7 @@ export function createCollectionWorkflow(
     outputs: "{% $merge([$states.input, {'collectionFailed': true, " +
       "'errorCode': $states.input.caughtError.Error}]) %}",
   });
+  const liveChatEndedAfterCollectionChoice = new sfn.Choice(scope, 'LiveChatEndedAfterCollectionChoice');
   const prepareFinalization = sfn.Pass.jsonata(scope, 'PrepareFinalization', {
     outputs: "{% $merge([$states.input, {'collectionStoppedAt': $states.context.State.EnteredTime, " +
       "'finalMetadataAttempt': 0}]) %}",
@@ -253,11 +296,27 @@ export function createCollectionWorkflow(
       "'errorCode': $states.input.errorCode ? $states.input.errorCode : 'COLLECTION_FAILED'}}]) %}",
   });
 
+  const stopPayload = () => sfn.TaskInput.fromObject({
+    operation: 'STOP_COLLECTION',
+    streamId: sfn.JsonPath.stringAt('$.stopInput.streamId'),
+    collectionJobId: sfn.JsonPath.stringAt('$.stopInput.collectionJobId'),
+    executionArn: sfn.JsonPath.stringAt('$.stopInput.executionArn'),
+    youtubeVideoId: sfn.JsonPath.stringAt('$.stopInput.youtubeVideoId'),
+    title: sfn.JsonPath.stringAt('$.stopInput.title'),
+    startedAt: sfn.JsonPath.stringAt('$.stopInput.startedAt'),
+    endedAt: sfn.JsonPath.stringAt('$.stopInput.endedAt'),
+    collectionStoppedAt: sfn.JsonPath.stringAt('$.stopInput.collectionStoppedAt'),
+    collectionStatus: sfn.JsonPath.stringAt('$.stopInput.collectionStatus'),
+    lastPageToken: sfn.JsonPath.stringAt('$.stopInput.lastPageToken'),
+    collectedCommentCount: sfn.JsonPath.stringAt('$.stopInput.collectedCommentCount'),
+    stopReason: sfn.JsonPath.stringAt('$.stopInput.stopReason'),
+    errorCode: sfn.JsonPath.stringAt('$.stopInput.errorCode'),
+  });
   const stopCompleted = lambdaTask(scope, 'StopCollectionCompleted', props.streamMetadataFunction,
-    sfn.TaskInput.fromJsonPathAt('$.stopInput'), '$.stopResult');
+    stopPayload(), '$.stopResult');
   addStreamMetadataRetry(stopCompleted);
   const stopFailed = lambdaTask(scope, 'StopCollectionFailed', props.streamMetadataFunction,
-    sfn.TaskInput.fromJsonPathAt('$.stopInput'), '$.stopResult');
+    stopPayload(), '$.stopResult');
   addStreamMetadataRetry(stopFailed);
 
   const collectionSucceeded = new sfn.Succeed(scope, 'CollectionOrchestrationSucceeded', {
@@ -276,24 +335,35 @@ export function createCollectionWorkflow(
   waitForLive.next(getStreamMetadata);
   streamStatus.when(sfn.Condition.stringEquals('$.streamMetadata.streamStatus', 'UPCOMING'), checkStartDeadline)
     .when(sfn.Condition.stringEquals('$.streamMetadata.streamStatus', 'ENDED'), endWithoutCollection)
-    .when(sfn.Condition.stringEquals('$.streamMetadata.streamStatus', 'LIVE'), validateLiveMetadata)
+    .when(sfn.Condition.stringEquals('$.streamMetadata.streamStatus', 'LIVE'), checkLiveStartDeadline)
     .otherwise(failBeforeCollection);
   checkStartDeadline
     .when(sfn.Condition.jsonata('{% $toMillis($states.context.State.EnteredTime) >= '
-      + '$toMillis($states.input.streamStartDeadline) %}'), failBeforeCollection)
+      + '$toMillis($states.input.streamStartDeadline) %}'), failStreamStartTimeout)
     .otherwise(waitForLive);
+  checkLiveStartDeadline
+    .when(sfn.Condition.jsonata('{% $toMillis($states.context.State.EnteredTime) >= '
+      + '$toMillis($states.input.streamStartDeadline) %}'), failStreamStartTimeout)
+    .otherwise(validateLiveMetadata);
   validateLiveMetadata.when(sfn.Condition.and(
     sfn.Condition.isString('$.streamMetadata.startedAt'),
     sfn.Condition.isString('$.streamMetadata.youtubeLiveChatId'),
-  ), prepareCollectionStart).otherwise(failBeforeCollection);
+  ), prepareCollectionStart).otherwise(failLiveChatUnavailable);
 
   prepareCollectionStart.next(startCollection).next(collectComments).next(registerBatches)
     .next(sendRegisteredBatches).next(commitCheckpoint).next(collectionEndChoice);
+  prepareStartRecoveryAttempt.next(startRecoveryChoice);
+  startRecoveryChoice.when(sfn.Condition.numberLessThan('$.startRecoveryAttempt', 3), waitStartRecovery)
+    .otherwise(failStartOutcomeUnknown);
+  waitStartRecovery.next(startCollection);
   collectionEndChoice.when(sfn.Condition.isString('$.lastOfflineAt'), prepareFinalization)
     .otherwise(computePollingWait);
   computePollingWait.next(waitForPolling).next(collectComments);
 
   markCollectionFailed.next(prepareFinalization);
+  liveChatEndedAfterCollectionChoice
+    .when(sfn.Condition.isString('$.checkpoint.observationStartedAt'), prepareFinalization)
+    .otherwise(markCollectionFailed);
   prepareFinalization.next(prepareFinalMetadataAttempt).next(getFinalMetadata).next(finalMetadataChoice);
   waitFinalMetadata.next(prepareFinalMetadataAttempt);
   finalAttemptChoice.when(sfn.Condition.numberLessThan('$.finalMetadataAttempt', 5), waitFinalMetadata)
@@ -309,17 +379,25 @@ export function createCollectionWorkflow(
   prepareFailedStop.next(stopFailed).next(collectionFailed);
 
   getStreamMetadata.addCatch(checkStartDeadline, {
-    errors: ['YOUTUBE_TRANSIENT', 'SSM_TRANSIENT', 'TIME_BUDGET'],
+    errors: ['YOUTUBE_TRANSIENT', 'SSM_TRANSIENT', 'TIME_BUDGET',
+      ...LAMBDA_SERVICE_ERRORS, ...LAMBDA_EXECUTION_TIMEOUT_ERRORS],
     resultPath: '$.caughtError',
   });
   getStreamMetadata.addCatch(failBeforeCollection, { errors: [sfn.Errors.ALL], resultPath: '$.caughtError' });
+  startCollection.addCatch(prepareStartRecoveryAttempt, {
+    errors: START_COLLECTION_RECOVERY_ERRORS,
+    resultPath: '$.caughtError',
+  });
   startCollection.addCatch(failBeforeCollection, { errors: [sfn.Errors.ALL], resultPath: '$.caughtError' });
-  collectComments.addCatch(prepareFinalization, { errors: ['LIVE_CHAT_ENDED'], resultPath: '$.caughtError' });
+  collectComments.addCatch(liveChatEndedAfterCollectionChoice, {
+    errors: ['LIVE_CHAT_ENDED'], resultPath: '$.caughtError',
+  });
   collectComments.addCatch(markCollectionFailed, { errors: [sfn.Errors.ALL], resultPath: '$.caughtError' });
   registerBatches.addCatch(markCollectionFailed, { errors: [sfn.Errors.ALL], resultPath: '$.caughtError' });
   sendRegisteredBatches.addCatch(markCollectionFailed, { errors: [sfn.Errors.ALL], resultPath: '$.caughtError' });
   getFinalMetadata.addCatch(finalAttemptChoice, {
-    errors: ['YOUTUBE_TRANSIENT', 'SSM_TRANSIENT', 'TIME_BUDGET'],
+    errors: ['YOUTUBE_TRANSIENT', 'SSM_TRANSIENT', 'TIME_BUDGET',
+      ...LAMBDA_SERVICE_ERRORS, ...LAMBDA_EXECUTION_TIMEOUT_ERRORS],
     resultPath: '$.caughtError',
   });
   getFinalMetadata.addCatch(markFinalMetadataUnavailable, {

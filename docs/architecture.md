@@ -416,7 +416,7 @@ Output：
 Step Functionsは`streamStatus`により次のように分岐する。
 
 - `UPCOMING`：Collection Jobを作成せず30秒Wait後に同じVideo IDを再取得する。Step Functionsが最初の取得前に`streamStartWaitStartedAt`を一度だけ確定して保持し、その時点から30分を上限とする。超過時は`STREAM_START_TIMEOUT`で失敗する
-- `LIVE`：`startedAt`と`youtubeLiveChatId`が非NULLの場合だけ`START_COLLECTION`へ進む
+- `LIVE`：Execution開始から30分未満で、`startedAt`と`youtubeLiveChatId`が非NULLの場合だけ`START_COLLECTION`へ進む。deadlineちょうどは開始不可とし、直前のWait、Lambda Retry、API応答時間も30分へ含める
 - `LIVE`で`startedAt`または`youtubeLiveChatId`がNULL：`LIVE_CHAT_UNAVAILABLE`として収集を開始せず失敗する
 - `ENDED`：新規Collection Jobを作成せず、収集対象外として正常終了する
 
@@ -1489,6 +1489,24 @@ DB保存のRetry上限到達時はFailとし、実行ID・エラー種別を記�
 PoCのAlarmには通知Actionを設定しない。
 DB障害時に収集状態まで保存できたとは扱わない。
 
+`START_COLLECTION`は同じ`executionArn`、`collectionStartedAt`、Stream情報によるRetryで、
+同一Executionの既存Jobを照合して内部IDを返せる。通常Retry後も結果不明の場合は、同じInputのまま
+30秒Waitを挟む結果回収を最大2回行う。別ExecutionのJobは`STATE_CONFLICT`とし引き継がない。
+3回目も結果を回収できない場合は、DBにRUNNING Jobが存在する可能性を残したまま
+`START_COLLECTION_OUTCOME_UNKNOWN`で失敗させ、成功や未成立とは断定しない。
+
+この失敗の手動復旧では、まず承認されたDB接続手段から`collection_jobs.execution_arn`を
+失敗Execution ARNで検索し、`streams`をJOINして`youtube_video_id`も一致することを確認する。
+
+- 0件の場合はSTARTが成立していないためSTOPを実行せず、再実行可能と判断する
+- 1件かつ`RUNNING`の場合だけ、取得した`streamId`、`collectionJobId`、保存済みtoken・件数、
+  Streamのtitle・startedAt・endedAtを使用して`STOP_COLLECTION(FAILED)`を実行する
+- `COMPLETED`または`FAILED`の場合は状態を変更せず、既存の終端入力との一致を確認する
+- Execution ARN、Video ID、Job IDのいずれかが一致しない場合や複数件の場合は復旧を停止する
+
+手動復旧の`collectionStoppedAt`は要求作成時に一度だけ確定し、再試行では同一の完全な
+`STOP_COLLECTION`入力を使用する。これにより既存Operationの冪等性で二重復旧を防ぐ。
+
 運用者は失敗したExecution ARNと`youtubeVideoId`を指定し、
 コメント収集を行わない終了処理専用の実行からメタデータ再取得・保存を再実行する。
 更新対象は元のCollection Jobとし、復旧実行のARNで別の収集ジョブを作らない。
@@ -1496,6 +1514,16 @@ DB障害時に収集状態まで保存できたとは扱わない。
 将来のFinalizer失敗後に`analysisStatus=FINALIZING`が残った場合の復旧は、
 分析Workflowの実装Issueで定義する。
 手動停止・State Machine全体のタイムアウト等でCatchを実行できなかった場合も、この手順で補完する。
+
+Lambdaの`Sandbox.Timedout`とTaskの`States.Timeout`は、同一Inputの再実行が安全なOperationに対して
+最大2回Retryする。`Lambda.ClientExecutionTimeoutException`はLambdaサービス例外として扱う。
+timeout Retry上限到達後は、開始前メタデータ取得はdeadline判定、`START_COLLECTION`は上記結果回収、
+収集・登録・送信はFAILED終了処理、最終メタデータ取得は5回の明示カウンタ、
+`STOP_COLLECTION`は永続化失敗へそれぞれ遷移する。
+
+`LIVE_CHAT_ENDED`を最初のPage確定前に受けた場合は、`observationStartedAt`とMetricsがまだDBへ
+登録されていないためCOMPLETED終了の前提を満たさない。Checkpointの`observationStartedAt`がNULLなら
+収集失敗として`STOP_COLLECTION(FAILED)`へ進み、1 Page以上を確定済みの場合だけ通常の終了処理へ進む。
 
 収集Workflowのtimeoutは24時間とする。State Machine全体のtimeoutはState内のCatchを実行できないため、
 `ExecutionsTimedOut` AlarmとExecution historyから検知し、同じExecution ARNと保存済み状態を使用して

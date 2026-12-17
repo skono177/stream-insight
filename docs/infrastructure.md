@@ -672,10 +672,14 @@ Stream Metadata Lambdaが`collection_jobs.observationStartedAt`と
 `LIVE`でも`startedAt`または`youtubeLiveChatId`がない場合は`LIVE_CHAT_UNAVAILABLE`で失敗する。
 開始待ちの基準はStep Functionsが最初の取得前に一度だけ確定する`streamStartWaitStartedAt`とし、
 YouTube APIの一時エラーRetryを含めて30分を超えた場合に終了する。Retryで基準時刻を更新しない。
+`LIVE`応答も`START_COLLECTION`の直前にdeadlineを確認し、deadlineちょうどまたは超過後は
+`STREAM_START_TIMEOUT`とする。これによりdeadline直前の30秒WaitやAPI Retryで期限を超えた場合も開始しない。
 
 コメント取得の成功応答に`offlineAt`が含まれる場合も、Snapshot、Batch登録、SQS送信、
 checkpoint確定を完了してから最終メタデータ取得へ進む。`liveChatEnded`エラーによる終了遷移は
-未処理の`pendingPage`がない場合だけ許可する。
+未処理の`pendingPage`がない場合だけ許可する。最初のPage確定前、すなわちCheckpointの
+`observationStartedAt`がNULLのまま`LIVE_CHAT_ENDED`となった場合は、Metrics未登録のため
+COMPLETEDにせず`STOP_COLLECTION(FAILED)`へ進む。
 
 ---
 
@@ -701,6 +705,16 @@ RetryではBackoffを設定する。
 Outbox登録後のSQS送信が失敗した場合、または送信成功応答を受け取れなかった場合は、
 登録済みの同じS3 Outbox Payloadを再送信する。
 送信処理のRetryではYouTube Data APIを再取得しない。
+
+`Sandbox.Timedout`とTaskの`States.Timeout`は、全Operationが同一Inputの再実行に耐えることを前提に、
+2秒開始・2倍Backoff・最大2 retriesとする。`Lambda.ClientExecutionTimeoutException`は
+Lambdaサービス例外のRetryに含める。Lambda実行timeout、Task timeout、Workflow全体timeoutは区別し、
+Workflow全体timeoutはState内のRetry / Catchでは処理できない。
+
+`START_COLLECTION`の一時障害または結果不明が通常Retry後も継続した場合は、固定済みの
+`executionArn`、`collectionStartedAt`、Stream情報を変更せず、30秒Waitを挟む結果回収を最大2回行う。
+既存Jobが同じExecutionに属すれば既存Contractが内部IDを返し、別Executionに属すれば
+`STATE_CONFLICT`として回収しない。3回目の結果不明では`START_COLLECTION_OUTCOME_UNKNOWN`で失敗する。
 
 収集TaskのRetry上限到達時はCatchで終了処理へ進み、
 `collectionStatus=FAILED`と`analysisStatus=FAILED`を保存し、
@@ -739,6 +753,10 @@ Execution ARNと収集停止時刻を実行状態で保持し、再試行でも�
 - `ExecutionsFailed`、`ExecutionsTimedOut`、`ExecutionThrottled` Alarmを作成し、PoCでは通知Actionを設定しない
 - 実行RoleはData Collector / Stream Metadata LambdaのInvokeとStep Functions Logs配信だけを許可し、S3、SQS、SSM、Aurora、Secrets Managerへ直接アクセスさせない
 
+Initialize後のStateは開始Input全体をmergeせず、`youtubeVideoId`とWorkflow内部fieldだけを新しいObjectへ格納する。
+ただし、Step FunctionsのExecution開始Input自体は履歴に保存されるため、将来の起動APIでも
+未知fieldを拒否し、API Key、コメント本文その他の機密情報を渡さない入力検証を必須とする。
+
 Data Collectorの`DataCollectorError.name`とStream Metadataの`StreamMetadataError.name`には
 各エラー分類文字列を設定し、直接Lambda統合の`Retry` / `Catch`は同じ文字列を`ErrorEquals`に使用する。
 Synthesized ASLが最適化Lambda統合ではなくLambda Function ARNを`Resource`に使用することは
@@ -748,7 +766,9 @@ AWS環境での結合テスト待ちであり、デプロイ前に一時エラ�
 StateにはS3 Object key、hash、token、timestamp、count、Batch Descriptorだけを保持し、
 コメント本文、Snapshot本文、SQS MessageBody、YouTube API response全体を含めない。
 Task / State / ExecutionのUTF-8 256 KiB上限に対し、現行YouTube APIの既定ページ上限を想定した
-500 Batch Descriptorの境界fixtureで確認する。
+500 Batch Descriptor、最大想定page token、Stream Metadata、登録結果およびCatch後のError / Causeを含む
+境界fixtureで確認する。外部tokenの長さに絶対上限がないため、これは現行APIでの最大想定値であり、
+あらゆる入力で256 KiB未満となる保証ではない。
 
 Standard Workflowは1 Executionあたり25,000 history eventが上限である。
 Retryなしでも収集1ループを約23 eventと見積もるため、最小1秒Waitでは約1,086ループ、
